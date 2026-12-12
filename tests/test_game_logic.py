@@ -114,6 +114,24 @@ class TestBoard(unittest.TestCase):
         b1.undo_move(2, 3)
         self.assertEqual(b1.zobrist_hash, 0)
 
+    def test_bitboard_incremental_updates_and_win_check(self):
+        """Bitboards and incremental window scores update on place/undo and detect 6-in-a-row."""
+        b = Board(size=7)
+        self.assertEqual(b.bitboards['X'], 0)
+        self.assertEqual(b.incremental_pattern_score, 0)
+
+        for col in range(6):
+            b.place_move(3, col, 'O')
+        self.assertTrue(b.has_six_in_a_row(3, 2))
+        self.assertGreater(b.incremental_pattern_score, 0)
+
+        # Undoing restores bitboard and score cleanly
+        for col in range(6):
+            b.undo_move(3, col)
+        self.assertEqual(b.bitboards['O'], 0)
+        self.assertEqual(b.incremental_pattern_score, 0)
+        self.assertEqual(len(b.live_windows), 0)
+
 
 class TestConnect6GameLogic(unittest.TestCase):
     """Unit tests for Connect6Game rules, turns, moves, wins, and draws."""

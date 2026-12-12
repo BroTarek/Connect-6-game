@@ -227,6 +227,17 @@ class TestHeuristics(unittest.TestCase):
         fork_score = heuristic_2(self.game)
         self.assertGreater(fork_score, single_threat_score * 2)
 
+    def test_incremental_score_matches_resynced_grid(self):
+        """Incremental window scoring matches full grid resync across place/undo."""
+        moves = [(9, 9, 'O'), (9, 10, 'O'), (9, 11, 'X'), (8, 8, 'O'), (7, 7, 'X')]
+        for x, y, p in moves:
+            self.game.board.place_move(x, y, p)
+        inc_score = heuristic_1(self.game)
+
+        self.game.board.sync_from_grid()
+        resync_score = heuristic_1(self.game)
+        self.assertEqual(inc_score, resync_score)
+
 
 if __name__ == '__main__':
     unittest.main()

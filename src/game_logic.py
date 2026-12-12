@@ -187,31 +187,8 @@ class Connect6Game:
         return new_game
 
     def check_winner(self, x, y):
-        directions = [(1, 0), (0, 1), (1, 1), (1, -1)]
-        # Determine which player's stone is at (x, y). This makes the check
-        # independent of `self.current_player` and safe to call on simulated
-        # game states where `current_player` might have been switched.
-        if not (0 <= x < self.board.size and 0 <= y < self.board.size):
-            return False
-        player = self.board.grid[x][y]
-        if player == '.':
-            return False
-
-        for dx, dy in directions:
-            count = 1
-            i, j = x + dx, y + dy
-            while 0 <= i < self.board.size and 0 <= j < self.board.size and \
-                  self.board.grid[i][j] == player:
-                count += 1
-                i += dx; j += dy
-            i, j = x - dx, y - dy
-            while 0 <= i < self.board.size and 0 <= j < self.board.size and \
-                  self.board.grid[i][j] == player:
-                count += 1
-                i -= dx; j -= dy
-            if count >= 6:
-                return True
-        return False
+        """Return True if the stone at `(x, y)` completes 6-or-more in a row via bitboard check."""
+        return self.board.has_six_in_a_row(x, y)
 
     def _validate_moves_atomic(self, moves):
         """

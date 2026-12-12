@@ -2,13 +2,14 @@
 """
 Object-oriented 6-cell sliding-window heuristic strategies for Connect-6.
 
-Each evaluation approach inherits from `BaseHeuristic` and implements
-`evaluate(game_state)`, returning a score from the AI's perspective
-(positive = favorable for AI, negative = favorable for human).
+Leverages `Board`'s incremental bitboard/6-window tracking for O(1) baseline
+evaluation (`WindowPatternHeuristic`) and fast live-window threat/fork analysis
+(`TacticalThreatHeuristic`).
 """
 
 from abc import ABC, abstractmethod
 import src.constants as c
+from src.board import PATTERN_WEIGHTS
 
 
 class BaseHeuristic(ABC):
@@ -20,56 +21,31 @@ class BaseHeuristic(ABC):
     def evaluate(self, game_state):
         """Evaluate `game_state` and return a numerical score from the AI's perspective."""
 
-    @classmethod
-    def _iter_live_windows(cls, game_state):
-        """Yield `(ai_count, human_count, cells)` for unblocked 6-cell windows.
+    @staticmethod
+    def _iter_live_windows(game_state):
+        """Yield `(ai_count, human_count, cells)` from the board's live 6-windows."""
+        board = game_state.board
+        board.ensure_synced()
 
-        Scans only the active bounding box (`±5`) around occupied stones across all
-        four directions. Windows containing stones from both players are dead
-        (cannot become 6-in-a-row) and are skipped.
-        """
-        grid = game_state.board.grid
-        size = game_state.board.size
-        ai, human = game_state.ai_player, game_state.human_player
-
-        occupied = [(r, col) for r in range(size) for col in range(size) if grid[r][col] != c.EMPTY]
-        if not occupied:
-            return
-
-        min_r = max(0, min(r for r, _ in occupied) - 5)
-        max_r = min(size - 1, max(r for r, _ in occupied) + 5)
-        min_c = max(0, min(col for _, col in occupied) - 5)
-        max_c = min(size - 1, max(col for _, col in occupied) + 5)
-
-        for r in range(min_r, max_r + 1):
-            for col in range(min_c, max_c + 1):
-                for dr, dc in cls.DIRECTIONS:
-                    end_r, end_c = r + 5 * dr, col + 5 * dc
-                    if not (0 <= end_r < size and 0 <= end_c < size):
-                        continue
-
-                    cells = [(r + k * dr, col + k * dc) for k in range(6)]
-                    vals = [grid[x][y] for x, y in cells]
-                    ai_cnt = vals.count(ai)
-                    hu_cnt = vals.count(human)
-
-                    if (ai_cnt > 0) ^ (hu_cnt > 0):
-                        yield ai_cnt, hu_cnt, cells
+        ai_is_o = (game_state.ai_player == c.AI)
+        windows = board._windows
+        for win_id, (xc, oc) in board.live_windows.items():
+            if ai_is_o:
+                yield oc, xc, windows[win_id]
+            else:
+                yield xc, oc, windows[win_id]
 
 
 class WindowPatternHeuristic(BaseHeuristic):
-    """Heuristic 1: Pure 6-cell sliding-window pattern evaluator."""
+    """Heuristic 1: O(1) incremental 6-cell sliding-window pattern evaluator."""
 
-    WEIGHTS = {1: 1, 2: 12, 3: 150, 4: 4000, 5: 8000, 6: 1_000_000}
+    WEIGHTS = {i: PATTERN_WEIGHTS[i] for i in range(1, 7)}
 
     def evaluate(self, game_state):
-        score = 0
-        for ai_cnt, hu_cnt, _ in self._iter_live_windows(game_state):
-            if ai_cnt:
-                score += self.WEIGHTS[ai_cnt]
-            else:
-                score -= self.WEIGHTS[hu_cnt]
-        return score
+        board = game_state.board
+        board.ensure_synced()
+        score = board.incremental_pattern_score
+        return score if game_state.ai_player == c.AI else -score
 
 
 class TacticalThreatHeuristic(BaseHeuristic):
