@@ -252,6 +252,34 @@ class TestAlphaBetaAlgorithm(unittest.TestCase):
         self.assertGreater(len(ab.transposition_table), 0)
         self.assertGreater(ab.tt_hits, 0)
 
+    def test_alpha_beta_two_stage_pair_generation_synergy_and_bounds(self):
+        """Two-stage decomposition prioritizes winning collinear pairs and caps combinations."""
+        self.game.first_move = False
+        self.game.current_player = c.AI
+
+        # Give AI 4 in a row at (4, 1..4) and 2 distant human stones so normal move ordering runs
+        for y in range(1, 5):
+            self.game.board.place_move(4, y, c.AI)
+            self.game._remove_move(4, y)
+        self.game.board.place_move(0, 0, c.PLAYER)
+        self.game._remove_move(0, 0)
+        self.game.board.place_move(0, 1, c.PLAYER)
+        self.game._remove_move(0, 1)
+
+        ab = AlphaBetaPruning(self.game, heuristic='heuristic_2', max_depth=2, limit=20, stage1_k=8, stage2_k=5)
+        moves = ab.get_prioritized_moves(self.game, limit=20, player=c.AI)
+        initial_hash = self.game.board.zobrist_hash
+
+        pairs = ab._generate_two_stage_pairs(self.game, moves, c.AI)
+        # Must stay bounded well below C(20, 2) = 190
+        self.assertLessEqual(len(pairs), 8 * 5)
+        # Board state & hash must be completely untouched
+        self.assertEqual(self.game.board.zobrist_hash, initial_hash)
+        # Collinear winning pairs (4,0)&(4,5) or (4,5)&(4,6) must be ranked at the very top
+        self.assertTrue(
+            ((4, 0), (4, 5)) in pairs[:3] or ((4, 5), (4, 6)) in pairs[:3]
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

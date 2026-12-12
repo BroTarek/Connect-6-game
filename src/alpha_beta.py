@@ -15,12 +15,22 @@ TT_UPPER = 2
 class AlphaBetaPruning(AISearchStrategy):
     """Alpha-Beta Pruning with Zobrist Transposition Table & Iterative Deepening."""
 
-    def __init__(self, game, heuristic=c.EVAL1, max_depth=c.ALPHA_BETA_DEPTH, limit=20):
+    def __init__(
+        self,
+        game,
+        heuristic=c.EVAL1,
+        max_depth=c.ALPHA_BETA_DEPTH,
+        limit=20,
+        stage1_k=10,
+        stage2_k=6,
+    ):
         self.game = game
         self.max_depth = max_depth
         self.heuristic = heuristic
         self.heuristic_evaluator = create_heuristic(heuristic)
         self.limit = limit
+        self.stage1_k = stage1_k
+        self.stage2_k = stage2_k
         self.nodes_explored = 0
         self.nodes_pruned = 0
         self.tt_hits = 0
@@ -126,14 +136,19 @@ class AlphaBetaPruning(AISearchStrategy):
                     self.nodes_pruned += 1
                     return best_score, best_pair
 
-        for i in range(len(moves)):
-            x1, y1 = moves[i]
+        pairs = self._generate_two_stage_pairs(game, moves, player)
+        for (x1, y1), (x2, y2) in pairs:
+            if tt_best_pair is not None and (
+                ((x1, y1), (x2, y2)) == tt_best_pair or ((x2, y2), (x1, y1)) == tt_best_pair
+            ):
+                continue
+
             self.set_stone(x1, y1, player)
             if game.check_winner(x1, y1):
                 self.nodes_explored += 1
                 self.remove_stone(x1, y1)
                 game.last_row, game.last_col = orig_r, orig_c
-                return win_score, ((x1, y1), (x1, y1))
+                return win_score, ((x1, y1), (x2, y2))
             if game.is_draw():
                 self.nodes_explored += 1
                 self.remove_stone(x1, y1)
@@ -141,39 +156,75 @@ class AlphaBetaPruning(AISearchStrategy):
                 draw_val = max(best_score, 0) if maximizing else min(best_score, 0)
                 return draw_val, best_pair
 
-            for j in range(i + 1, len(moves)):
-                x2, y2 = moves[j]
-                if tt_best_pair is not None and (
-                    ((x1, y1), (x2, y2)) == tt_best_pair or ((x2, y2), (x1, y1)) == tt_best_pair
-                ):
-                    continue
-
-                self.set_stone(x2, y2, player)
-                score = self.alpha_beta(game, depth - 1, alpha, beta, not maximizing)
-                self.remove_stone(x2, y2)
-                game.last_row, game.last_col = x1, y1
-
-                if maximizing:
-                    if score > best_score:
-                        best_score = score
-                        best_pair = ((x1, y1), (x2, y2))
-                    alpha = max(alpha, score)
-                else:
-                    if score < best_score:
-                        best_score = score
-                        best_pair = ((x1, y1), (x2, y2))
-                    beta = min(beta, score)
-
-                if beta <= alpha:
-                    self.nodes_pruned += 1
-                    self.remove_stone(x1, y1)
-                    game.last_row, game.last_col = orig_r, orig_c
-                    return best_score, best_pair
-
+            self.set_stone(x2, y2, player)
+            score = self.alpha_beta(game, depth - 1, alpha, beta, not maximizing)
+            self.remove_stone(x2, y2)
             self.remove_stone(x1, y1)
+            game.last_row, game.last_col = orig_r, orig_c
+
+            if maximizing:
+                if score > best_score:
+                    best_score = score
+                    best_pair = ((x1, y1), (x2, y2))
+                alpha = max(alpha, score)
+            else:
+                if score < best_score:
+                    best_score = score
+                    best_pair = ((x1, y1), (x2, y2))
+                beta = min(beta, score)
+
+            if beta <= alpha:
+                self.nodes_pruned += 1
+                return best_score, best_pair
 
         game.last_row, game.last_col = orig_r, orig_c
         return best_score, best_pair
+
+    def _generate_two_stage_pairs(self, game, moves, player, k1=None, k2=None):
+        """Decompose 2-stone selection into stage 1 -> place -> stage 2 conditioned on stone 1."""
+        if len(moves) < 2:
+            return []
+
+        k1 = self.stage1_k if k1 is None else k1
+        k2 = self.stage2_k if k2 is None else k2
+        opponent = self.opponent_of(player)
+        orig_r, orig_c = game.last_row, game.last_col
+
+        best_pair_scores = {}
+        try:
+            for i, m1 in enumerate(moves[:k1]):
+                x1, y1 = m1
+                self.set_stone(x1, y1, player)
+                stage1_wins = game.check_winner(x1, y1)
+
+                scored_second = []
+                for j, m2 in enumerate(moves):
+                    if m2 == m1:
+                        continue
+                    x2, y2 = m2
+                    if stage1_wins:
+                        synergy = 100_000 - j
+                    else:
+                        threat = self.check_threat_at_position(game, x2, y2, player)
+                        opp_block = self.check_threat_at_position(game, x2, y2, opponent)
+                        dx, dy = abs(x2 - x1), abs(y2 - y1)
+                        collinear = (dx == 0 or dy == 0 or dx == dy) and max(dx, dy) <= 5
+                        synergy = threat * 100 + opp_block * 20 + (15 if collinear else 0) - i - j
+                    scored_second.append((synergy, m2))
+
+                scored_second.sort(reverse=True, key=lambda item: item[0])
+                for synergy, m2 in scored_second[:k2]:
+                    canonical = (m1, m2) if m1 < m2 else (m2, m1)
+                    prev = best_pair_scores.get(canonical)
+                    if prev is None or synergy > prev:
+                        best_pair_scores[canonical] = synergy
+
+                self.remove_stone(x1, y1)
+        finally:
+            game.last_row, game.last_col = orig_r, orig_c
+
+        ordered = sorted(best_pair_scores.items(), key=lambda item: item[1], reverse=True)
+        return [pair for pair, _ in ordered]
 
     def _max_node(self, game, depth, alpha, beta):
         score, _ = self._search_node(game, depth, alpha, beta, maximizing=True)
@@ -308,13 +359,8 @@ class AlphaBetaPruning(AISearchStrategy):
                 block2 = moves[1] if moves[1] != block1 else moves[2]
             return [block1, block2]
 
-        # Build root move pairs and run Iterative Deepening (1 -> max_depth)
-        search_limit = min(len(moves), 20)
-        root_pairs = [
-            ((moves[i][0], moves[i][1]), (moves[j][0], moves[j][1]))
-            for i in range(search_limit)
-            for j in range(i + 1, search_limit)
-        ]
+        # Build high-synergy root move pairs via two-stage decomposition and run Iterative Deepening
+        root_pairs = self._generate_two_stage_pairs(game, moves, current_player)
 
         best_score = -math.inf
         best_moves = None
