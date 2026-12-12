@@ -280,6 +280,36 @@ class TestAlphaBetaAlgorithm(unittest.TestCase):
             ((4, 0), (4, 5)) in pairs[:3] or ((4, 5), (4, 6)) in pairs[:3]
         )
 
+    def test_alpha_beta_tss_relevance_zone_finds_triple_threat(self):
+        """TSS detects a 2-stone move creating 3 disjoint threats unblockable in 1 turn."""
+        self.game.first_move = False
+        self.game.current_player = c.AI
+
+        # Place two separate 3-in-a-rows and one 2-in-a-row on non-overlapping rows:
+        # Row 1: O at (1, 2..4) -> placing (1, 5) creates a 4-stone threat on row 1
+        # Row 4: O at (4, 2..4) -> placing (4, 5) creates a 4-stone threat on row 4
+        # Plus already-existing 4-stone threat on row 7: O at (7, 2..5)
+        for y in (2, 3, 4):
+            self.game.board.place_move(1, y, c.AI)
+            self.game._remove_move(1, y)
+            self.game.board.place_move(4, y, c.AI)
+            self.game._remove_move(4, y)
+        for y in (2, 3, 4, 5):
+            self.game.board.place_move(7, y, c.AI)
+            self.game._remove_move(7, y)
+
+        ab = AlphaBetaPruning(self.game, heuristic='heuristic_2', max_depth=1, limit=12)
+        tss_moves = ab._threat_space_search(self.game, c.AI)
+        self.assertIsNotNone(tss_moves)
+        self.assertEqual(len(tss_moves), 2)
+
+        # Verify the chosen TSS pair truly creates an unblockable Relevance Zone
+        for x, y in tss_moves:
+            self.game.board.place_move(x, y, c.AI)
+        att_threats = ab._threat_windows_for(self.game, c.AI)
+        self.assertGreaterEqual(len(att_threats), 2)
+        self.assertEqual(ab._relevance_zone_blocking_pairs(att_threats), [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -317,8 +317,8 @@ class AlphaBetaPruning(AISearchStrategy):
         self.transposition_table.clear()
         self.start_time = time.time()
 
-        # Sync Zobrist hash in case board.grid was mutated directly outside place_move
-        game.board.zobrist_hash = game.board.compute_zobrist_hash()
+        # Sync bitboards, live windows, and Zobrist hash in case grid was mutated directly
+        game.board.ensure_synced()
 
         if game.first_move:
             center = game.board.size // 2
@@ -358,6 +358,11 @@ class AlphaBetaPruning(AISearchStrategy):
             else:
                 block2 = moves[1] if moves[1] != block1 else moves[2]
             return [block1, block2]
+
+        # Threat-Space Search (TSS) with Relevance Zones: find forced double-threat wins
+        tss_moves = self._threat_space_search(game, current_player)
+        if tss_moves is not None:
+            return tss_moves
 
         # Build high-synergy root move pairs via two-stage decomposition and run Iterative Deepening
         root_pairs = self._generate_two_stage_pairs(game, moves, current_player)
@@ -407,6 +412,101 @@ class AlphaBetaPruning(AISearchStrategy):
         print(f"Best Move Returned From AlphaBetaPurning Class: {best_moves}")
         print(f"Best Score: {best_score}")
         return best_moves if best_moves else [moves[0], moves[1]]
+
+    @staticmethod
+    def _threat_windows_for(game, player):
+        """Return list of frozensets of empty cells for `player`'s 4/5-stone live windows."""
+        board = game.board
+        board.ensure_synced()
+        grid = board.grid
+        windows = board._windows
+        p_idx = 0 if player == c.PLAYER else 1
+        opp_idx = 1 - p_idx
+
+        threat_sets = []
+        for win_id, counts in board.live_windows.items():
+            if counts[p_idx] in (4, 5) and counts[opp_idx] == 0:
+                empties = frozenset((x, y) for x, y in windows[win_id] if grid[x][y] == c.EMPTY)
+                if empties:
+                    threat_sets.append(empties)
+        return threat_sets
+
+    @staticmethod
+    def _relevance_zone_blocking_pairs(threat_sets):
+        """Return 2-stone defensive pairs inside the Relevance Zone that block all `threat_sets`."""
+        if not threat_sets:
+            return []
+        rz_cells = sorted(set().union(*threat_sets))
+
+        # Single-cell blockers (cells hitting every threat window)
+        common_cells = [cell for cell in rz_cells if all(cell in ts for ts in threat_sets)]
+        if common_cells:
+            return [(common_cells[0], other) for other in rz_cells if other != common_cells[0]][:4]
+
+        # Two-cell blocking pairs inside the Relevance Zone
+        valid_pairs = []
+        for i in range(len(rz_cells)):
+            c1 = rz_cells[i]
+            remaining = [ts for ts in threat_sets if c1 not in ts]
+            for j in range(i + 1, len(rz_cells)):
+                c2 = rz_cells[j]
+                if all(c2 in ts for ts in remaining):
+                    valid_pairs.append((c1, c2))
+                    if len(valid_pairs) >= 4:
+                        return valid_pairs
+        return valid_pairs
+
+    def _threat_space_search(self, game, attacker):
+        """Lightweight TSS pass: return a forcing pair if `attacker` creates an unblockable threat."""
+        board = game.board
+        board.ensure_synced()
+        grid = board.grid
+        windows = board._windows
+        p_idx = 0 if attacker == c.PLAYER else 1
+        opp_idx = 1 - p_idx
+
+        # Collect empty cells from attacker's live 2/3-stone windows to build threats
+        forcing_scores = {}
+        for win_id, counts in board.live_windows.items():
+            if counts[p_idx] >= 2 and counts[opp_idx] == 0:
+                weight = counts[p_idx] * 10
+                for cell in windows[win_id]:
+                    if grid[cell[0]][cell[1]] == c.EMPTY:
+                        forcing_scores[cell] = forcing_scores.get(cell, 0) + weight
+
+        if len(forcing_scores) < 2:
+            return None
+
+        forcing_cells = [
+            cell for cell, _ in sorted(forcing_scores.items(), key=lambda item: item[1], reverse=True)[:10]
+        ]
+        orig_r, orig_c = game.last_row, game.last_col
+        opponent = self.opponent_of(attacker)
+
+        try:
+            for i in range(len(forcing_cells)):
+                x1, y1 = forcing_cells[i]
+                self.set_stone(x1, y1, attacker)
+                for j in range(i + 1, len(forcing_cells)):
+                    x2, y2 = forcing_cells[j]
+                    self.set_stone(x2, y2, attacker)
+
+                    # Only accept positions where opponent has no immediate winning counter-threat
+                    opp_threats = self._threat_windows_for(game, opponent)
+                    if not opp_threats:
+                        att_threats = self._threat_windows_for(game, attacker)
+                        if len(att_threats) >= 2 and not self._relevance_zone_blocking_pairs(att_threats):
+                            self.remove_stone(x2, y2)
+                            self.remove_stone(x1, y1)
+                            game.last_row, game.last_col = orig_r, orig_c
+                            return [(x1, y1), (x2, y2)]
+
+                    self.remove_stone(x2, y2)
+                self.remove_stone(x1, y1)
+        finally:
+            game.last_row, game.last_col = orig_r, orig_c
+
+        return None
 
     def set_stone(self, x, y, stone):
         """Temporarily place a stone during search while keeping board state consistent."""
