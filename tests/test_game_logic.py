@@ -93,6 +93,27 @@ class TestBoard(unittest.TestCase):
         self.assertEqual(self.board.grid[2][2], '.')
         self.assertNotEqual(board_clone.empty_cells, self.board.empty_cells)
 
+    def test_zobrist_hash_order_invariance_and_undo(self):
+        """Zobrist hash must be permutation-invariant and revert cleanly on undo."""
+        b1 = Board(size=9)
+        b2 = Board(size=9)
+        self.assertEqual(b1.zobrist_hash, 0)
+
+        # Place (A, B) vs (B, A)
+        b1.place_move(2, 3, 'X')
+        b1.place_move(4, 5, 'O')
+
+        b2.place_move(4, 5, 'O')
+        b2.place_move(2, 3, 'X')
+
+        self.assertEqual(b1.zobrist_hash, b2.zobrist_hash)
+        self.assertEqual(b1.zobrist_hash, b1.compute_zobrist_hash())
+
+        # Undo restores previous hash
+        b1.undo_move(4, 5)
+        b1.undo_move(2, 3)
+        self.assertEqual(b1.zobrist_hash, 0)
+
 
 class TestConnect6GameLogic(unittest.TestCase):
     """Unit tests for Connect6Game rules, turns, moves, wins, and draws."""

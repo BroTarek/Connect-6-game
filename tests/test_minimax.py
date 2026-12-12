@@ -239,6 +239,19 @@ class TestAlphaBetaAlgorithm(unittest.TestCase):
         ab_moves = ab_strategy.find_best_move(self.game)
         self.assertEqual(len(ab_moves), 2)
 
+    def test_alpha_beta_zobrist_transposition_table_hits(self):
+        """Iterative deepening populates Zobrist TT and records TT hits on transposed states."""
+        self.game.first_move = False
+        self.game.current_player = c.AI
+        self.game.board.place_move(4, 4, c.PLAYER)
+        self.game._remove_move(4, 4)
+
+        ab = AlphaBetaPruning(self.game, heuristic='heuristic_1', max_depth=3, limit=5)
+        moves = ab.find_best_move(self.game)
+        self.assertEqual(len(moves), 2)
+        self.assertGreater(len(ab.transposition_table), 0)
+        self.assertGreater(ab.tt_hits, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

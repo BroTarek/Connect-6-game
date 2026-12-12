@@ -7,9 +7,13 @@ import src.constants as c
 from src.ai_base import AISearchStrategy
 from src.heuristics import create_heuristic
 
+TT_EXACT = 0
+TT_LOWER = 1
+TT_UPPER = 2
+
 
 class AlphaBetaPruning(AISearchStrategy):
-    """Alpha-Beta Pruning search strategy inheriting from `AISearchStrategy`."""
+    """Alpha-Beta Pruning with Zobrist Transposition Table & Iterative Deepening."""
 
     def __init__(self, game, heuristic=c.EVAL1, max_depth=c.ALPHA_BETA_DEPTH, limit=20):
         self.game = game
@@ -19,6 +23,8 @@ class AlphaBetaPruning(AISearchStrategy):
         self.limit = limit
         self.nodes_explored = 0
         self.nodes_pruned = 0
+        self.tt_hits = 0
+        self.transposition_table = {}
         self.start_time = None
 
     def _evaluate_board(self, game, win, draw):
@@ -31,8 +37,30 @@ class AlphaBetaPruning(AISearchStrategy):
         return self.heuristic_evaluator.evaluate(game)
 
     def alpha_beta(self, game, depth, alpha, beta, maximizing_player):
-        """Recursive Alpha-Beta search returning the minimax value from `game`."""
+        """Recursive Alpha-Beta search with Zobrist Transposition Table lookup."""
         self.nodes_explored += 1
+
+        orig_alpha = alpha
+        orig_beta = beta
+        tt_key = (game.board.zobrist_hash, maximizing_player)
+        tt_best_pair = None
+
+        entry = self.transposition_table.get(tt_key)
+        if entry is not None:
+            entry_depth, entry_flag, entry_score, entry_pair = entry
+            tt_best_pair = entry_pair
+            if entry_depth >= depth:
+                if entry_flag == TT_EXACT:
+                    self.tt_hits += 1
+                    return entry_score
+                if entry_flag == TT_LOWER:
+                    alpha = max(alpha, entry_score)
+                elif entry_flag == TT_UPPER:
+                    beta = min(beta, entry_score)
+                if alpha >= beta:
+                    self.tt_hits += 1
+                    self.nodes_pruned += 1
+                    return entry_score
 
         if game.last_row is not None and game.last_col is not None:
             win = game.check_winner(game.last_row, game.last_col)
@@ -41,18 +69,62 @@ class AlphaBetaPruning(AISearchStrategy):
         draw = game.is_draw()
 
         if (not depth) or draw or win:
-            return self._evaluate_board(game, win, draw)
+            leaf_score = self._evaluate_board(game, win, draw)
+            self.transposition_table[tt_key] = (depth, TT_EXACT, leaf_score, None)
+            return leaf_score
 
-        return self._search_node(game, depth, alpha, beta, maximizing_player)
+        score, best_pair = self._search_node(
+            game, depth, alpha, beta, maximizing_player, tt_best_pair=tt_best_pair
+        )
 
-    def _search_node(self, game, depth, alpha, beta, maximizing):
-        """Explore 2-stone turn pairs for either MAX (`maximizing=True`) or MIN."""
+        if score <= orig_alpha:
+            flag = TT_UPPER
+        elif score >= orig_beta:
+            flag = TT_LOWER
+        else:
+            flag = TT_EXACT
+        self.transposition_table[tt_key] = (depth, flag, score, best_pair)
+        return score
+
+    def _search_node(self, game, depth, alpha, beta, maximizing, tt_best_pair=None):
+        """Explore 2-stone turn pairs for MAX or MIN, prioritizing any TT hash move."""
         best_score = -math.inf if maximizing else math.inf
+        best_pair = None
         player = c.AI if maximizing else c.PLAYER
         win_score = math.inf if maximizing else -math.inf
         orig_r, orig_c = game.last_row, game.last_col
 
         moves = self.get_prioritized_moves(game, self.limit, player=player)
+
+        # Evaluate cached transposition-table move pair first when still legal
+        if tt_best_pair is not None:
+            (tx1, ty1), (tx2, ty2) = tt_best_pair
+            if (
+                game.board.grid[tx1][ty1] == c.EMPTY
+                and game.board.grid[tx2][ty2] == c.EMPTY
+                and (tx1, ty1) != (tx2, ty2)
+            ):
+                self.set_stone(tx1, ty1, player)
+                if game.check_winner(tx1, ty1):
+                    self.nodes_explored += 1
+                    self.remove_stone(tx1, ty1)
+                    game.last_row, game.last_col = orig_r, orig_c
+                    return win_score, ((tx1, ty1), (tx2, ty2))
+                self.set_stone(tx2, ty2, player)
+                score = self.alpha_beta(game, depth - 1, alpha, beta, not maximizing)
+                self.remove_stone(tx2, ty2)
+                self.remove_stone(tx1, ty1)
+                game.last_row, game.last_col = orig_r, orig_c
+
+                best_score = score
+                best_pair = ((tx1, ty1), (tx2, ty2))
+                if maximizing:
+                    alpha = max(alpha, score)
+                else:
+                    beta = min(beta, score)
+                if beta <= alpha:
+                    self.nodes_pruned += 1
+                    return best_score, best_pair
 
         for i in range(len(moves)):
             x1, y1 = moves[i]
@@ -61,45 +133,55 @@ class AlphaBetaPruning(AISearchStrategy):
                 self.nodes_explored += 1
                 self.remove_stone(x1, y1)
                 game.last_row, game.last_col = orig_r, orig_c
-                return win_score
+                return win_score, ((x1, y1), (x1, y1))
             if game.is_draw():
                 self.nodes_explored += 1
                 self.remove_stone(x1, y1)
                 game.last_row, game.last_col = orig_r, orig_c
-                return max(best_score, 0) if maximizing else min(best_score, 0)
+                draw_val = max(best_score, 0) if maximizing else min(best_score, 0)
+                return draw_val, best_pair
 
             for j in range(i + 1, len(moves)):
                 x2, y2 = moves[j]
+                if tt_best_pair is not None and (
+                    ((x1, y1), (x2, y2)) == tt_best_pair or ((x2, y2), (x1, y1)) == tt_best_pair
+                ):
+                    continue
+
                 self.set_stone(x2, y2, player)
-
                 score = self.alpha_beta(game, depth - 1, alpha, beta, not maximizing)
-
                 self.remove_stone(x2, y2)
                 game.last_row, game.last_col = x1, y1
 
                 if maximizing:
-                    best_score = max(best_score, score)
+                    if score > best_score:
+                        best_score = score
+                        best_pair = ((x1, y1), (x2, y2))
                     alpha = max(alpha, score)
                 else:
-                    best_score = min(best_score, score)
+                    if score < best_score:
+                        best_score = score
+                        best_pair = ((x1, y1), (x2, y2))
                     beta = min(beta, score)
 
                 if beta <= alpha:
                     self.nodes_pruned += 1
                     self.remove_stone(x1, y1)
                     game.last_row, game.last_col = orig_r, orig_c
-                    return best_score
+                    return best_score, best_pair
 
             self.remove_stone(x1, y1)
 
         game.last_row, game.last_col = orig_r, orig_c
-        return best_score
+        return best_score, best_pair
 
     def _max_node(self, game, depth, alpha, beta):
-        return self._search_node(game, depth, alpha, beta, maximizing=True)
+        score, _ = self._search_node(game, depth, alpha, beta, maximizing=True)
+        return score
 
     def _min_node(self, game, depth, alpha, beta):
-        return self._search_node(game, depth, alpha, beta, maximizing=False)
+        score, _ = self._search_node(game, depth, alpha, beta, maximizing=False)
+        return score
 
     def get_prioritized_moves(self, game, limit=None, player=None):
         """Prioritize candidates: Win > Block 5 > Block 4 > Attack 5 > Attack 4 > Other."""
@@ -176,11 +258,16 @@ class AlphaBetaPruning(AISearchStrategy):
         return unique[:limit] if limit else unique
 
     def find_best_move(self, game):
-        """Return the best 1 or 2 moves for `game` using Alpha-Beta Pruning."""
+        """Return the best 1 or 2 moves using Iterative Deepening + Zobrist TT."""
         self.game = game
         self.nodes_explored = 0
         self.nodes_pruned = 0
+        self.tt_hits = 0
+        self.transposition_table.clear()
         self.start_time = time.time()
+
+        # Sync Zobrist hash in case board.grid was mutated directly outside place_move
+        game.board.zobrist_hash = game.board.compute_zobrist_hash()
 
         if game.first_move:
             center = game.board.size // 2
@@ -221,38 +308,55 @@ class AlphaBetaPruning(AISearchStrategy):
                 block2 = moves[1] if moves[1] != block1 else moves[2]
             return [block1, block2]
 
-        # Normal Alpha-Beta search
+        # Build root move pairs and run Iterative Deepening (1 -> max_depth)
+        search_limit = min(len(moves), 20)
+        root_pairs = [
+            ((moves[i][0], moves[i][1]), (moves[j][0], moves[j][1]))
+            for i in range(search_limit)
+            for j in range(i + 1, search_limit)
+        ]
+
         best_score = -math.inf
         best_moves = None
-        alpha = -math.inf
-        beta = math.inf
-        search_limit = min(len(moves), 20)
+        orig_r, orig_c = game.last_row, game.last_col
 
-        for i in range(search_limit):
-            x1, y1 = moves[i]
-            self.set_stone(x1, y1, c.AI)
+        for current_depth in range(1, max(1, self.max_depth) + 1):
+            # Move previous iteration's best pair to the front for immediate alpha cutoff
+            if best_moves is not None:
+                pv_pair = (best_moves[0], best_moves[1])
+                if pv_pair in root_pairs:
+                    root_pairs.remove(pv_pair)
+                    root_pairs.insert(0, pv_pair)
 
-            for j in range(i + 1, search_limit):
-                x2, y2 = moves[j]
+            iter_best_score = -math.inf
+            iter_best_moves = None
+            alpha = -math.inf
+            beta = math.inf
+
+            for (x1, y1), (x2, y2) in root_pairs:
+                self.set_stone(x1, y1, c.AI)
                 self.set_stone(x2, y2, c.AI)
 
-                score = self.alpha_beta(game, self.max_depth - 1, alpha, beta, False)
+                score = self.alpha_beta(game, current_depth - 1, alpha, beta, False)
 
                 self.remove_stone(x2, y2)
-                game.last_row, game.last_col = x1, y1
+                self.remove_stone(x1, y1)
+                game.last_row, game.last_col = orig_r, orig_c
 
-                if score > best_score:
-                    best_score = score
-                    best_moves = [(x1, y1), (x2, y2)]
+                if score > iter_best_score:
+                    iter_best_score = score
+                    iter_best_moves = [(x1, y1), (x2, y2)]
 
                 alpha = max(alpha, score)
 
-            self.remove_stone(x1, y1)
+            if iter_best_moves is not None:
+                best_score = iter_best_score
+                best_moves = iter_best_moves
 
         elapsed_time = time.time() - self.start_time
         print(f"==== Alpha Beta at depth {self.max_depth} ====")
         print(f"Nodes Explored: {self.nodes_explored:,}")
-        print(f"Pruned {self.nodes_pruned:} times")
+        print(f"Pruned {self.nodes_pruned:} times (TT Hits: {self.tt_hits:,})")
         print(f"Time Taken: {elapsed_time:.2f} seconds")
         print(f"Best Move Returned From AlphaBetaPurning Class: {best_moves}")
         print(f"Best Score: {best_score}")
