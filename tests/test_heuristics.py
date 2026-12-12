@@ -5,6 +5,8 @@ from src.heuristics import (
     BaseHeuristic,
     SequenceHeuristic,
     ThreatAndCenterHeuristic,
+    WindowPatternHeuristic,
+    TacticalThreatHeuristic,
     create_heuristic,
     heuristic_1,
     heuristic_2,
@@ -157,14 +159,73 @@ class TestHeuristics(unittest.TestCase):
         h1 = create_heuristic('heuristic_1')
         h2 = create_heuristic('heuristic_2')
         self.assertIsInstance(h1, BaseHeuristic)
+        self.assertIsInstance(h1, WindowPatternHeuristic)
         self.assertIsInstance(h1, SequenceHeuristic)
         self.assertIsInstance(h2, BaseHeuristic)
+        self.assertIsInstance(h2, TacticalThreatHeuristic)
         self.assertIsInstance(h2, ThreatAndCenterHeuristic)
 
         for y in range(3):
             self.game.board.place_move(4, y, 'O')
         self.assertEqual(h1.evaluate(self.game), heuristic_1(self.game))
         self.assertEqual(h2.evaluate(self.game), heuristic_2(self.game))
+
+    def test_sliding_window_detects_split_threats(self):
+        """Split patterns like OO.OO must score strongly as 4-stone live threats."""
+        # Split 4-in-6 pattern: O O . O O on row 9
+        for y in (5, 6, 8, 9):
+            self.game.board.place_move(9, y, 'O')
+        split_score = heuristic_1(self.game)
+
+        # Compare against 2 separate non-threatening 2-in-a-rows far apart
+        self.setUp()
+        for y in (2, 3, 14, 15):
+            self.game.board.place_move(9, y, 'O')
+        separate_score = heuristic_1(self.game)
+
+        self.assertGreater(split_score, separate_score)
+        self.assertGreaterEqual(split_score, 4000)
+
+    def test_sliding_window_dead_line_scores_zero_on_axis(self):
+        """A fully blocked 6-window containing both X and O contributes 0 points."""
+        # On a 6x6 board, X at both ends of row 0 kills the single horizontal 6-window
+        small = Connect6Game(size=6, human_player='X', ai_player='O')
+        small.board.place_move(0, 0, 'X')
+        small.board.place_move(0, 5, 'X')
+        for y in range(1, 5):
+            small.board.place_move(0, y, 'O')
+
+        # Compare against same board without X blockers (where horizontal 4-stone window is alive)
+        open_small = Connect6Game(size=6, human_player='X', ai_player='O')
+        for y in range(1, 5):
+            open_small.board.place_move(0, y, 'O')
+
+        self.assertLess(heuristic_1(small), heuristic_1(open_small))
+
+    def test_tactical_heuristic_turn_awareness_and_forks(self):
+        """Heuristic 2 reacts to turn tempo and disjoint multi-threat forks."""
+        # Single 4-stone live threat for AI ('O')
+        for y in range(4, 8):
+            self.game.board.place_move(9, y, 'O')
+
+        self.game.current_player = 'O'  # AI to move -> immediate win tempo
+        ai_turn_score = heuristic_2(self.game)
+
+        self.game.current_player = 'X'  # Human to move -> no immediate AI win tempo
+        hu_turn_score = heuristic_2(self.game)
+        self.assertGreater(ai_turn_score, hu_turn_score + 400_000)
+
+        # Two disjoint AI 4-stone threats (row 5 and row 12) -> fork bonus
+        self.setUp()
+        self.game.current_player = 'X'
+        for y in range(4, 8):
+            self.game.board.place_move(5, y, 'O')
+        single_threat_score = heuristic_2(self.game)
+
+        for y in range(4, 8):
+            self.game.board.place_move(12, y, 'O')
+        fork_score = heuristic_2(self.game)
+        self.assertGreater(fork_score, single_threat_score * 2)
 
 
 if __name__ == '__main__':
